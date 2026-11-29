@@ -397,6 +397,7 @@ struct qpnp_wled {
 	u16			ilim_ma;
 	u16			boost_duty_ns;
 	u16			fs_curr_ua;
+	int			init_br_ua;
 	u16			ramp_ms;
 	u16			ramp_step;
 	u16			cons_sync_write_delay_us;
@@ -2569,6 +2570,17 @@ static int qpnp_wled_parse_dt(struct qpnp_wled *wled)
 		return rc;
 	}
 
+	/* Starting current, until something sets the brightness (Sony) */
+	wled->init_br_ua = LED_OFF;
+	rc = of_property_read_u32(pdev->dev.of_node,
+			"somc,init-br-ua", &temp_val);
+	if (!rc) {
+		wled->init_br_ua = temp_val;
+	} else if (rc != -EINVAL) {
+		dev_err(&pdev->dev, "Unable to read init ua\n");
+		return rc;
+	}
+
 	wled->cons_sync_write_delay_us = 0;
 	rc = of_property_read_u32(pdev->dev.of_node,
 			"qcom,cons-sync-write-delay-us", &temp_val);
@@ -2618,6 +2630,19 @@ static int qpnp_wled_parse_dt(struct qpnp_wled *wled)
 	wled->auto_calib_enabled = of_property_read_bool(pdev->dev.of_node,
 					"qcom,auto-calibration-enable");
 	return 0;
+}
+
+static void qpnp_wled_set_init_br(struct qpnp_wled *wled)
+{
+	int calc_init_br;
+
+	if (wled->fs_curr_ua)
+		calc_init_br = (wled->cdev.max_brightness * wled->init_br_ua)
+			/ wled->fs_curr_ua;
+	else
+		calc_init_br = (wled->cdev.max_brightness * wled->init_br_ua)
+			/ QPNP_WLED_FS_CURR_MAX_UA;
+	qpnp_wled_set(&wled->cdev, calc_init_br);
 }
 
 static int qpnp_wled_probe(struct platform_device *pdev)
@@ -2721,6 +2746,9 @@ static int qpnp_wled_probe(struct platform_device *pdev)
 			goto sysfs_fail;
 		}
 	}
+
+	if (wled->init_br_ua)
+		qpnp_wled_set_init_br(wled);
 
 	return 0;
 
