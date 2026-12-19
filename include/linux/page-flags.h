@@ -111,6 +111,9 @@ enum pageflags {
 #ifdef CONFIG_ZCACHE
 	PG_was_active,
 #endif
+#ifdef CONFIG_PSI
+	PG_workingset,		/* added to the cache as a refault: waiting on its read is a memory stall */
+#endif
 	__NR_PAGEFLAGS,
 
 	/* Filesystems */
@@ -286,6 +289,12 @@ __PAGEFLAG(SlobFree, slob_free, PF_ANY)
 PAGEFLAG(WasActive, was_active, PF_ANY)
 #else
 PAGEFLAG_FALSE(WasActive)
+#endif
+
+#ifdef CONFIG_PSI
+PAGEFLAG(Workingset, workingset, PF_ANY)
+#else
+PAGEFLAG_FALSE(Workingset)
 #endif
 
 /*

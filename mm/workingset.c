@@ -152,10 +152,12 @@
  * refault distance will immediately activate the refaulting page.
  */
 
-static void *pack_shadow(unsigned long eviction, struct zone *zone)
+static void *pack_shadow(unsigned long eviction, struct zone *zone,
+			 bool workingset)
 {
 	eviction = (eviction << NODES_SHIFT) | zone_to_nid(zone);
 	eviction = (eviction << ZONES_SHIFT) | zone_idx(zone);
+	eviction = (eviction << 1) | workingset;
 	eviction = (eviction << RADIX_TREE_EXCEPTIONAL_SHIFT);
 
 	return (void *)(eviction | RADIX_TREE_EXCEPTIONAL_ENTRY);
@@ -163,7 +165,8 @@ static void *pack_shadow(unsigned long eviction, struct zone *zone)
 
 static void unpack_shadow(void *shadow,
 			  struct zone **zone,
-			  unsigned long *distance)
+			  unsigned long *distance,
+			  bool *workingsetp)
 {
 	unsigned long entry = (unsigned long)shadow;
 	unsigned long eviction;
@@ -172,6 +175,8 @@ static void unpack_shadow(void *shadow,
 	int zid, nid;
 
 	entry >>= RADIX_TREE_EXCEPTIONAL_SHIFT;
+	*workingsetp = entry & 1;
+	entry >>= 1;
 	zid = entry & ((1UL << ZONES_SHIFT) - 1);
 	entry >>= ZONES_SHIFT;
 	nid = entry & ((1UL << NODES_SHIFT) - 1);
@@ -181,7 +186,7 @@ static void unpack_shadow(void *shadow,
 	*zone = NODE_DATA(nid)->node_zones + zid;
 
 	refault = atomic_long_read(&(*zone)->inactive_age);
-	mask = ~0UL >> (NODES_SHIFT + ZONES_SHIFT +
+	mask = ~0UL >> (NODES_SHIFT + ZONES_SHIFT + 1 +
 			RADIX_TREE_EXCEPTIONAL_SHIFT);
 	/*
 	 * The unsigned subtraction here gives an accurate distance
@@ -216,7 +221,7 @@ void *workingset_eviction(struct address_space *mapping, struct page *page)
 	unsigned long eviction;
 
 	eviction = atomic_long_inc_return(&zone->inactive_age);
-	return pack_shadow(eviction, zone);
+	return pack_shadow(eviction, zone, PageWorkingset(page));
 }
 
 /**
@@ -228,16 +233,23 @@ void *workingset_eviction(struct address_space *mapping, struct page *page)
  *
  * Returns %true if the page should be activated, %false otherwise.
  */
-bool workingset_refault(void *shadow)
+bool workingset_refault(void *shadow, bool *thrashing)
 {
 	unsigned long refault_distance;
 	struct zone *zone;
+	bool workingset;
 
-	unpack_shadow(shadow, &zone, &refault_distance);
+	*thrashing = false;
+	unpack_shadow(shadow, &zone, &refault_distance, &workingset);
 	inc_zone_state(zone, WORKINGSET_REFAULT);
 
 	if (refault_distance <= zone_page_state(zone, NR_ACTIVE_FILE)) {
 		inc_zone_state(zone, WORKINGSET_ACTIVATE);
+		/* The page was active before it was evicted: thrashing */
+		if (workingset) {
+			*thrashing = true;
+			inc_zone_state(zone, WORKINGSET_RESTORE);
+		}
 		return true;
 	}
 	return false;

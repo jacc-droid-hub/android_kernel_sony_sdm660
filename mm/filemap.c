@@ -34,6 +34,7 @@
 #include <linux/memcontrol.h>
 #include <linux/cleancache.h>
 #include <linux/rmap.h>
+#include <linux/psi.h>
 #include "internal.h"
 
 #define CREATE_TRACE_POINTS
@@ -696,13 +697,17 @@ int add_to_page_cache_lru(struct page *page, struct address_space *mapping,
 	if (unlikely(ret))
 		__ClearPageLocked(page);
 	else {
+		bool thrashing = false;
+
 		/*
 		 * The page might have been evicted from cache only
 		 * recently, in which case it should be activated like
 		 * any other repeatedly accessed page.
 		 */
-		if (shadow && workingset_refault(shadow)) {
+		if (shadow && workingset_refault(shadow, &thrashing)) {
 			SetPageActive(page);
+			if (thrashing)
+				SetPageWorkingset(page);
 			workingset_activation(page);
 		} else
 			ClearPageActive(page);
@@ -751,25 +756,52 @@ wait_queue_head_t *page_waitqueue(struct page *page)
 }
 EXPORT_SYMBOL(page_waitqueue);
 
+/*
+ * Waiting for the read of a page that was added as a refault is a memory
+ * stall: the page was evicted and is needed again (thrashing).
+ */
+static inline bool page_wait_is_thrashing(struct page *page, int bit_nr)
+{
+	return bit_nr == PG_locked && !PageUptodate(page) &&
+	       PageWorkingset(page);
+}
+
 void wait_on_page_bit(struct page *page, int bit_nr)
 {
 	DEFINE_WAIT_BIT(wait, &page->flags, bit_nr);
 
-	if (test_bit(bit_nr, &page->flags))
+	if (test_bit(bit_nr, &page->flags)) {
+		unsigned long pflags;
+		bool thrashing = page_wait_is_thrashing(page, bit_nr);
+
+		if (thrashing)
+			psi_memstall_enter(&pflags);
 		__wait_on_bit(page_waitqueue(page), &wait, bit_wait_io,
 							TASK_UNINTERRUPTIBLE);
+		if (thrashing)
+			psi_memstall_leave(&pflags);
+	}
 }
 EXPORT_SYMBOL(wait_on_page_bit);
 
 int wait_on_page_bit_killable(struct page *page, int bit_nr)
 {
 	DEFINE_WAIT_BIT(wait, &page->flags, bit_nr);
+	unsigned long pflags;
+	bool thrashing;
+	int ret;
 
 	if (!test_bit(bit_nr, &page->flags))
 		return 0;
 
-	return __wait_on_bit(page_waitqueue(page), &wait,
-			     bit_wait_io, TASK_KILLABLE);
+	thrashing = page_wait_is_thrashing(page, bit_nr);
+	if (thrashing)
+		psi_memstall_enter(&pflags);
+	ret = __wait_on_bit(page_waitqueue(page), &wait,
+			    bit_wait_io, TASK_KILLABLE);
+	if (thrashing)
+		psi_memstall_leave(&pflags);
+	return ret;
 }
 
 int wait_on_page_bit_killable_timeout(struct page *page,
@@ -777,11 +809,21 @@ int wait_on_page_bit_killable_timeout(struct page *page,
 {
 	DEFINE_WAIT_BIT(wait, &page->flags, bit_nr);
 
+	unsigned long pflags;
+	bool thrashing;
+	int ret;
+
 	wait.key.timeout = jiffies + timeout;
 	if (!test_bit(bit_nr, &page->flags))
 		return 0;
-	return __wait_on_bit(page_waitqueue(page), &wait,
-			     bit_wait_io_timeout, TASK_KILLABLE);
+	thrashing = page_wait_is_thrashing(page, bit_nr);
+	if (thrashing)
+		psi_memstall_enter(&pflags);
+	ret = __wait_on_bit(page_waitqueue(page), &wait,
+			    bit_wait_io_timeout, TASK_KILLABLE);
+	if (thrashing)
+		psi_memstall_leave(&pflags);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(wait_on_page_bit_killable_timeout);
 
@@ -887,9 +929,15 @@ void __lock_page(struct page *page)
 {
 	struct page *page_head = compound_head(page);
 	DEFINE_WAIT_BIT(wait, &page_head->flags, PG_locked);
+	unsigned long pflags;
+	bool thrashing = page_wait_is_thrashing(page_head, PG_locked);
 
+	if (thrashing)
+		psi_memstall_enter(&pflags);
 	__wait_on_bit_lock(page_waitqueue(page_head), &wait, bit_wait_io,
 							TASK_UNINTERRUPTIBLE);
+	if (thrashing)
+		psi_memstall_leave(&pflags);
 }
 EXPORT_SYMBOL(__lock_page);
 
@@ -897,9 +945,17 @@ int __lock_page_killable(struct page *page)
 {
 	struct page *page_head = compound_head(page);
 	DEFINE_WAIT_BIT(wait, &page_head->flags, PG_locked);
+	unsigned long pflags;
+	bool thrashing = page_wait_is_thrashing(page_head, PG_locked);
+	int ret;
 
-	return __wait_on_bit_lock(page_waitqueue(page_head), &wait,
+	if (thrashing)
+		psi_memstall_enter(&pflags);
+	ret = __wait_on_bit_lock(page_waitqueue(page_head), &wait,
 					bit_wait_io, TASK_KILLABLE);
+	if (thrashing)
+		psi_memstall_leave(&pflags);
+	return ret;
 }
 EXPORT_SYMBOL_GPL(__lock_page_killable);
 

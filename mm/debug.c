@@ -62,6 +62,9 @@ static const struct trace_print_flags pageflag_names[] = {
 #ifdef CONFIG_ZCACHE
 	{1UL << PG_was_active,		"was_active"	},
 #endif
+#ifdef CONFIG_PSI
+	{1UL << PG_workingset,		"workingset"	},
+#endif
 };
 
 static void dump_flags(unsigned long flags,
