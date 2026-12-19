@@ -2199,6 +2199,11 @@
 			reg = <0xc8 200>;
 		};
 
+		emergency_download_mode@fe0 {
+			compatible = "qcom,msm-imem-emergency_download_mode";
+			reg = <0xfe0 12>;
+		};
+
 		ss_mdump@b88 {
 			compatible = "qcom,msm-imem-minidump";
 			reg = <0xb88 28>;
